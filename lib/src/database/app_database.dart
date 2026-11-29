@@ -13,11 +13,13 @@ import 'package:sqflite/sqflite.dart';
 /// Versão 7: coluna remote_id em appointments, water_logs e measurements (id do
 ///           registro na API, usado para sincronizar e como cache offline).
 ///
+/// Versão 8: emergency_contacts (contatos de emergência, com cache da API).
+///
 /// A versão 6 junta as duas mudanças de forma que funciona em qualquer ponto de
 /// partida (banco na versão 4 ou na 5, com ou sem a tabela de notificações).
 class AppDatabase {
   static const String _databaseName = 'elo_vital.db';
-  static const int _databaseVersion = 7;
+  static const int _databaseVersion = 8;
 
   Database? _database;
 
@@ -45,6 +47,7 @@ class AppDatabase {
     await _createWaterLogsTable(db);
     await _createAppointmentsTables(db);
     await _createNotificationsTable(db);
+    await _createEmergencyContactsTable(db);
   }
 
   /// Atualização de quem já tinha o app instalado.
@@ -76,6 +79,9 @@ class AppDatabase {
       await _addColumnIfMissing(db, 'appointments', 'remote_id', 'INTEGER');
       await _addColumnIfMissing(db, 'water_logs', 'remote_id', 'INTEGER');
       await _addColumnIfMissing(db, 'measurements', 'remote_id', 'INTEGER');
+    }
+    if (oldVersion < 8) {
+      await _createEmergencyContactsTable(db);
     }
   }
 
@@ -194,6 +200,19 @@ class AppDatabase {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         appointment_id INTEGER NOT NULL,
         minutes_before INTEGER NOT NULL
+      )
+    ''');
+  }
+
+  Future<void> _createEmergencyContactsTable(Database db) {
+    return db.execute('''
+      CREATE TABLE IF NOT EXISTS emergency_contacts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        phone TEXT NOT NULL,
+        relationship TEXT,
+        remote_id INTEGER
       )
     ''');
   }

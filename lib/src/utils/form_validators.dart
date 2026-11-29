@@ -49,4 +49,25 @@ class FormValidators {
     if (number == null || number < min || number > max) return rangeMessage;
     return null;
   }
+
+  /// Nome de um contato (não exige nome completo, como em [name]).
+  static String? contactName(String? value) {
+    final emptyError = requiredField(value, 'Digite o nome do contato.');
+    if (emptyError != null) return emptyError;
+    if (value!.trim().length < 2) return 'Digite o nome do contato.';
+    return null;
+  }
+
+  /// Telefone com DDD: aceita espaços, parênteses, traço e "+", e exige de 10
+  /// a 13 números (DDD + número, com ou sem o código do país).
+  static String? phone(String? value) {
+    final emptyError = requiredField(value, 'Digite o telefone.');
+    if (emptyError != null) return emptyError;
+
+    final digits = value!.replaceAll(RegExp(r'\D'), '');
+    if (digits.length < 10 || digits.length > 13) {
+      return 'Digite o telefone com DDD, como (11) 91234-5678.';
+    }
+    return null;
+  }
 }

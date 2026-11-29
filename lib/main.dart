@@ -1,14 +1,17 @@
 import 'package:elo_vital/firebase_options.dart';
 import 'package:elo_vital/src/controller/appointment_controller.dart';
 import 'package:elo_vital/src/controller/auth_controller.dart';
+import 'package:elo_vital/src/controller/emergency_contact_controller.dart';
 import 'package:elo_vital/src/controller/measurement_controller.dart';
 import 'package:elo_vital/src/controller/notification_controller.dart';
 import 'package:elo_vital/src/controller/routine_controller.dart';
+import 'package:elo_vital/src/controller/settings_controller.dart';
 import 'package:elo_vital/src/controller/water_controller.dart';
 import 'package:elo_vital/src/database/app_database.dart';
 import 'package:elo_vital/src/database/app_settings_local_repository.dart';
 import 'package:elo_vital/src/database/appointment_local_repository.dart';
 import 'package:elo_vital/src/database/auth_local_repository.dart';
+import 'package:elo_vital/src/database/emergency_contact_local_repository.dart';
 import 'package:elo_vital/src/database/measurement_local_repository.dart';
 import 'package:elo_vital/src/database/notification_local_repository.dart';
 import 'package:elo_vital/src/database/routine_local_repository.dart';
@@ -18,7 +21,9 @@ import 'package:elo_vital/src/screens/splash_screen.dart';
 import 'package:elo_vital/src/services/api_client.dart';
 import 'package:elo_vital/src/services/appointment_service.dart';
 import 'package:elo_vital/src/services/auth_service.dart';
+import 'package:elo_vital/src/services/device_actions_service.dart';
 import 'package:elo_vital/src/services/device_service.dart';
+import 'package:elo_vital/src/services/emergency_contact_service.dart';
 import 'package:elo_vital/src/services/measurement_service.dart';
 import 'package:elo_vital/src/services/medication_service.dart';
 import 'package:elo_vital/src/services/notification_service.dart';
@@ -70,6 +75,7 @@ void _returnToLogin() {
   context.read<MeasurementController>().clear();
   context.read<WaterController>().clear();
   context.read<AppointmentController>().clear();
+  context.read<EmergencyContactController>().clear();
   // Sem sessão não dá para avisar o backend: só limpa e para de ouvir o Firebase.
   context.read<NotificationController>().clear();
 
@@ -119,6 +125,11 @@ class MyApp extends StatelessWidget {
             appDatabase: context.read<AppDatabase>(),
           ),
         ),
+        Provider<EmergencyContactLocalRepository>(
+          create: (context) => EmergencyContactLocalRepository(
+            appDatabase: context.read<AppDatabase>(),
+          ),
+        ),
         Provider<NotificationLocalRepository>(
           create: (context) => NotificationLocalRepository(
             appDatabase: context.read<AppDatabase>(),
@@ -132,6 +143,13 @@ class MyApp extends StatelessWidget {
         Provider<NotificationService>(create: (_) => NotificationService()),
         Provider<RoutineService>(
           create: (context) => RoutineService(api: context.read<ApiClient>()),
+        ),
+        Provider<DeviceActionsService>(
+          create: (_) => const DeviceActionsService(),
+        ),
+        Provider<EmergencyContactService>(
+          create: (context) =>
+              EmergencyContactService(api: context.read<ApiClient>()),
         ),
         Provider<DeviceService>(
           create: (context) => DeviceService(api: context.read<ApiClient>()),
@@ -150,6 +168,17 @@ class MyApp extends StatelessWidget {
         Provider<MedicationService>(
           create: (context) =>
               MedicationService(api: context.read<ApiClient>()),
+        ),
+        ChangeNotifierProvider<SettingsController>(
+          create: (context) => SettingsController(
+            settingsRepository: context.read<AppSettingsLocalRepository>(),
+          )..load(),
+        ),
+        ChangeNotifierProvider<EmergencyContactController>(
+          create: (context) => EmergencyContactController(
+            localRepository: context.read<EmergencyContactLocalRepository>(),
+            service: context.read<EmergencyContactService>(),
+          ),
         ),
         ChangeNotifierProvider<AuthController>(
           create: (context) => AuthController(
@@ -198,19 +227,36 @@ class MyApp extends StatelessWidget {
           ),
         ),
       ],
-      child: MaterialApp(
-        title: 'Elo Vital',
-        navigatorKey: navigatorKey,
-        debugShowCheckedModeBanner: false,
-        theme: AppTheme.light,
-        locale: const Locale('pt', 'BR'),
-        supportedLocales: const [Locale('pt', 'BR')],
-        localizationsDelegates: const [
-          GlobalMaterialLocalizations.delegate,
-          GlobalWidgetsLocalizations.delegate,
-          GlobalCupertinoLocalizations.delegate,
-        ],
-        home: const SplashScreen(),
+      child: Consumer<SettingsController>(
+        builder: (context, settings, child) {
+          return MaterialApp(
+            title: 'Elo Vital',
+            navigatorKey: navigatorKey,
+            debugShowCheckedModeBanner: false,
+            theme: settings.highContrast
+                ? AppTheme.highContrast
+                : AppTheme.light,
+            locale: const Locale('pt', 'BR'),
+            supportedLocales: const [Locale('pt', 'BR')],
+            localizationsDelegates: const [
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+            ],
+            builder: (context, child) {
+              final media = MediaQuery.of(context);
+              // Soma o tamanho escolhido ao tamanho de fonte do sistema.
+              final scale = (media.textScaler.scale(1) * settings.fontScale.factor)
+                  .clamp(1.0, 2.0)
+                  .toDouble();
+              return MediaQuery(
+                data: media.copyWith(textScaler: TextScaler.linear(scale)),
+                child: child ?? const SizedBox.shrink(),
+              );
+            },
+            home: const SplashScreen(),
+          );
+        },
       ),
     );
   }

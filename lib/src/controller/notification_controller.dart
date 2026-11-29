@@ -114,6 +114,25 @@ class NotificationController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Confere de novo a permissão (a pessoa pode ter mudado nas configurações
+  /// do celular e voltado para o app).
+  Future<void> refreshPermission() async {
+    if (!notificationService.isAvailable) return;
+
+    try {
+      final current = await notificationService.getPermission();
+      if (current == permission) return;
+
+      permission = current;
+      if (permission == NotificationPermissionEnum.granted) {
+        await _registerDevice();
+      }
+      notifyListeners();
+    } catch (error) {
+      debugPrint('Erro ao conferir a permissão de notificações: $error');
+    }
+  }
+
   Future<void> markRead(NotificationModel notification) async {
     if (notification.isRead) return;
 

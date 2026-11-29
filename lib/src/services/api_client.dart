@@ -52,6 +52,10 @@ class ApiClient {
     return _send('POST', path, body: body, authenticated: authenticated);
   }
 
+  Future<Object?> put(String path, {Object? body}) {
+    return _send('PUT', path, body: body);
+  }
+
   Future<Object?> patch(String path, {Object? body}) {
     return _send('PATCH', path, body: body);
   }

@@ -14,7 +14,19 @@ class AppTheme {
     borderRadius: BorderRadius.circular(radius),
   );
 
-  static ThemeData get light {
+  static ThemeData get light => _build(highContrast: false);
+
+  /// Mesmo tema com bordas e textos mais escuros e fundo branco, para quem
+  /// enxerga melhor com mais contraste.
+  static ThemeData get highContrast => _build(highContrast: true);
+
+  static ThemeData _build({required bool highContrast}) {
+    final line = highContrast ? AppColors.textPrimary : AppColors.border;
+    final subtle = highContrast
+        ? AppColors.textPrimary
+        : AppColors.textSecondary;
+    final borderWidth = highContrast ? 2.5 : 1.5;
+
     final base = ThemeData(
       useMaterial3: true,
       colorScheme: ColorScheme.fromSeed(seedColor: AppColors.primary).copyWith(
@@ -26,14 +38,16 @@ class AppTheme {
         onSurface: AppColors.textPrimary,
         error: AppColors.error,
         onError: Colors.white,
-        outline: AppColors.border,
+        outline: line,
       ),
     );
 
-    final textTheme = _buildTextTheme(base.textTheme);
+    final textTheme = _buildTextTheme(base.textTheme, secondary: subtle);
 
     return base.copyWith(
-      scaffoldBackgroundColor: AppColors.background,
+      scaffoldBackgroundColor: highContrast
+          ? Colors.white
+          : AppColors.background,
       textTheme: textTheme,
       appBarTheme: AppBarTheme(
         backgroundColor: AppColors.primary,
@@ -57,7 +71,10 @@ class AppTheme {
           foregroundColor: AppColors.primary,
           minimumSize: const Size.fromHeight(buttonHeight),
           shape: _shape,
-          side: const BorderSide(color: AppColors.primary, width: 2),
+          side: BorderSide(
+            color: AppColors.primary,
+            width: highContrast ? 3 : 2,
+          ),
           textStyle: textTheme.labelLarge,
         ),
       ),
@@ -73,19 +90,17 @@ class AppTheme {
         fillColor: AppColors.surface,
         floatingLabelBehavior: FloatingLabelBehavior.always,
         labelStyle: textTheme.bodyLarge?.copyWith(
-          color: AppColors.textSecondary,
+          color: subtle,
           fontWeight: FontWeight.w700,
         ),
-        hintStyle: textTheme.bodyLarge?.copyWith(
-          color: AppColors.textSecondary,
-        ),
+        hintStyle: textTheme.bodyLarge?.copyWith(color: subtle),
         errorStyle: textTheme.bodySmall?.copyWith(color: AppColors.error),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 16,
           vertical: 18,
         ),
-        border: _inputBorder(AppColors.border, 1.5),
-        enabledBorder: _inputBorder(AppColors.border, 1.5),
+        border: _inputBorder(line, borderWidth),
+        enabledBorder: _inputBorder(line, borderWidth),
         focusedBorder: _inputBorder(AppColors.primary, 3),
         errorBorder: _inputBorder(AppColors.error, 2),
         focusedErrorBorder: _inputBorder(AppColors.error, 3),
@@ -95,13 +110,18 @@ class AppTheme {
         elevation: 2,
         shadowColor: AppColors.primary.withValues(alpha: 0.12),
         margin: EdgeInsets.zero,
-        shape: _shape,
+        shape: highContrast
+            ? RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(radius),
+                side: BorderSide(color: line, width: 1.5),
+              )
+            : _shape,
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: AppColors.surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       ),
-      dividerTheme: const DividerThemeData(color: AppColors.border),
+      dividerTheme: DividerThemeData(color: line),
       snackBarTheme: SnackBarThemeData(
         backgroundColor: AppColors.textPrimary,
         behavior: SnackBarBehavior.floating,
@@ -116,7 +136,7 @@ class AppTheme {
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           return textTheme.labelMedium?.copyWith(
-            color: selected ? AppColors.primary : AppColors.textSecondary,
+            color: selected ? AppColors.primary : subtle,
             fontWeight: FontWeight.w700,
           );
         }),
@@ -124,7 +144,7 @@ class AppTheme {
           final selected = states.contains(WidgetState.selected);
           return IconThemeData(
             size: 28,
-            color: selected ? AppColors.primary : AppColors.textSecondary,
+            color: selected ? AppColors.primary : subtle,
           );
         }),
       ),
@@ -147,7 +167,7 @@ class AppTheme {
     );
   }
 
-  static TextTheme _buildTextTheme(TextTheme base) {
+  static TextTheme _buildTextTheme(TextTheme base, {required Color secondary}) {
     final nunito = GoogleFonts.nunitoTextTheme(
       base,
     ).apply(bodyColor: AppColors.textPrimary, displayColor: AppColors.textPrimary);
@@ -178,7 +198,7 @@ class AppTheme {
       bodyMedium: nunito.bodyMedium?.copyWith(fontSize: 18),
       bodySmall: nunito.bodySmall?.copyWith(
         fontSize: 16,
-        color: AppColors.textSecondary,
+        color: secondary,
       ),
       labelLarge: nunito.labelLarge?.copyWith(
         fontSize: 18,

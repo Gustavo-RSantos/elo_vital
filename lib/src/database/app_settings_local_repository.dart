@@ -1,4 +1,5 @@
 import 'package:elo_vital/src/database/app_database.dart';
+import 'package:elo_vital/src/enums/font_scale_enum.dart';
 import 'package:sqflite/sqflite.dart';
 
 /// Configurações simples do app: se o Onboarding já foi visto e qual usuário
@@ -41,6 +42,22 @@ class AppSettingsLocalRepository {
 
   Future<void> setWaterGoalMl(int userId, int goalMl) {
     return _write('water_goal_ml_$userId', goalMl.toString());
+  }
+
+  Future<FontScaleEnum> getFontScale() async {
+    return FontScaleEnum.fromName(await _read('font_scale'));
+  }
+
+  Future<void> setFontScale(FontScaleEnum scale) {
+    return _write('font_scale', scale.name);
+  }
+
+  Future<bool> isHighContrast() async {
+    return await _read('high_contrast') == 'true';
+  }
+
+  Future<void> setHighContrast(bool value) {
+    return _write('high_contrast', value.toString());
   }
 
   Future<String?> _read(String key) async {
