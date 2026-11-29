@@ -1,15 +1,18 @@
-/// Usuário (idoso) usado pelo app. Também é o formato devolvido pela API.
+/// Usuário (idoso) usado pelo app.
 class UserModel {
   final int id;
   final String name;
   final String email;
-  final DateTime birthDate;
+
+  /// Pode ser nulo com a API: o login devolve só o usuário, e a data de
+  /// nascimento vem do perfil do idoso (buscada em segundo plano).
+  final DateTime? birthDate;
 
   const UserModel({
     required this.id,
     required this.name,
     required this.email,
-    required this.birthDate,
+    this.birthDate,
   });
 
   /// Primeiro nome, usado na saudação ("Bom dia, Maria!").
@@ -18,14 +21,35 @@ class UserModel {
     return parts.isEmpty ? '' : parts.first;
   }
 
-  /// Contrato sugerido com a API: {"id": 1, "name": "...", "email": "...",
-  /// "birthDate": "1955-03-12"}. Ajustar quando o backend estiver pronto.
+  /// Formato do `UsuarioResponse` da API: {"id", "nome", "email", "tipoPerfil",
+  /// "telefone", "tamanhoFonte", ...}. A data de nascimento não faz parte dele.
+  factory UserModel.fromApi(Map<String, dynamic> json, {DateTime? birthDate}) {
+    return UserModel(
+      id: (json['id'] as num).toInt(),
+      name: json['nome'] as String,
+      email: json['email'] as String,
+      birthDate: birthDate,
+    );
+  }
+
+  /// Formato guardado no armazenamento seguro (sessão restaurada).
+  Map<String, Object?> toJson() {
+    return {
+      'id': id,
+      'name': name,
+      'email': email,
+      'birthDate': birthDate?.toIso8601String(),
+    };
+  }
+
   factory UserModel.fromJson(Map<String, dynamic> json) {
+    final birthDate = json['birthDate'] as String?;
+
     return UserModel(
       id: json['id'] as int,
       name: json['name'] as String,
       email: json['email'] as String,
-      birthDate: DateTime.parse(json['birthDate'] as String),
+      birthDate: birthDate == null ? null : DateTime.parse(birthDate),
     );
   }
 }

@@ -8,8 +8,14 @@ import 'package:elo_vital/src/utils/app_date_format.dart';
 import 'package:elo_vital/src/utils/error_message_helper.dart';
 import 'package:flutter/foundation.dart';
 
-/// Controla a agenda de consultas. Com USE_LOCAL_DATA=true (padrão) usa o
-/// SQLite; com USE_LOCAL_DATA=false usa a API pelo AppointmentService.
+/// Controla a agenda de consultas.
+///
+/// Com USE_LOCAL_DATA=true (padrão) tudo fica no SQLite, com consultas de
+/// exemplo. Com USE_LOCAL_DATA=false a API é a fonte dos dados: cada mudança é
+/// enviada primeiro à API e, se der certo, gravada no SQLite, que também serve
+/// de cache quando não há conexão (a lista mostra o que foi sincronizado por
+/// último). As consultas locais usam um id próprio; a coluna `remote_id` liga
+/// cada uma à consulta da API.
 class AppointmentController extends ChangeNotifier {
   /// Duas coisas a menos de 30 minutos uma da outra contam como conflito.
   static const Duration _conflictWindow = Duration(minutes: 30);
@@ -84,16 +90,7 @@ class AppointmentController extends ChangeNotifier {
           seedIfEmpty: true,
         );
       } else {
-        try {
-          appointments = await appointmentService.fetchAll();
-        } catch (error) {
-          // Sem conexão com a API: mostra o que ficou salvo no celular.
-          // TODO(API): salvar as consultas no cache local ao buscar da API.
-          debugPrint('Sem API, usando o cache local: $error');
-          appointments = await appointmentLocalRepository.getAll(
-            userId: userId,
-          );
-        }
+        await _loadFromApi(userId);
       }
     } catch (error) {
       errorMessage = ErrorMessageHelper.fromException(error);
@@ -101,6 +98,28 @@ class AppointmentController extends ChangeNotifier {
       isLoading = false;
       notifyListeners();
     }
+  }
+
+  /// Busca as consultas na API e as guarda no SQLite. Sem conexão, mostra o
+  /// que ficou salvo da última vez. Sessão vencida e outros erros aparecem
+  /// como erro.
+  Future<void> _loadFromApi(int userId) async {
+    try {
+      final remote = await appointmentService.fetchAll();
+      await appointmentLocalRepository.syncFromApi(
+        userId: userId,
+        remote: remote,
+      );
+    } catch (error) {
+      if (!ErrorMessageHelper.isConnectivityError(error)) rethrow;
+      debugPrint('Sem API, usando as consultas salvas no celular: $error');
+    }
+
+    // Lê sempre do SQLite: a tela usa a mesma lista online e offline.
+    appointments = await appointmentLocalRepository.getAll(
+      userId: userId,
+      remoteOnly: true,
+    );
   }
 
   Future<AppointmentModel?> add({
@@ -113,26 +132,39 @@ class AppointmentController extends ChangeNotifier {
     int? originAppointmentId,
   }) {
     return _save(() async {
-      final created = _useLocalData
-          ? await appointmentLocalRepository.add(
-              userId: _requireUserId(),
-              specialty: specialty,
-              doctorName: doctorName,
-              scheduledAt: scheduledAt,
-              location: location,
-              preparation: preparation,
-              reminderMinutes: reminderMinutes,
-              originAppointmentId: originAppointmentId,
-            )
-          : await appointmentService.add(
-              specialty: specialty,
-              doctorName: doctorName,
-              scheduledAt: scheduledAt,
-              location: location,
-              preparation: preparation,
-              reminderMinutes: reminderMinutes,
-              originAppointmentId: originAppointmentId,
-            );
+      final userId = _requireUserId();
+
+      final AppointmentModel created;
+      if (_useLocalData) {
+        created = await appointmentLocalRepository.add(
+          userId: userId,
+          specialty: specialty,
+          doctorName: doctorName,
+          scheduledAt: scheduledAt,
+          location: location,
+          preparation: preparation,
+          reminderMinutes: reminderMinutes,
+          originAppointmentId: originAppointmentId,
+        );
+      } else {
+        // A API é avisada primeiro: se falhar, nada é gravado no celular.
+        final originRemoteId = originAppointmentId == null
+            ? null
+            : await _requireRemoteId(originAppointmentId);
+        final remote = await appointmentService.create(
+          specialty: specialty,
+          doctorName: doctorName,
+          scheduledAt: scheduledAt,
+          location: location,
+          preparation: preparation,
+          reminderMinutes: reminderMinutes,
+          originRemoteId: originRemoteId,
+        );
+        created = await appointmentLocalRepository.addFromApi(
+          userId: userId,
+          remote: remote,
+        );
+      }
 
       appointments = [...appointments, created];
       return created;
@@ -166,13 +198,27 @@ class AppointmentController extends ChangeNotifier {
     DateTime newScheduledAt,
   ) {
     return _save(() async {
-      final created = _useLocalData
-          ? await appointmentLocalRepository.reschedule(
-              userId: _requireUserId(),
-              original: original,
-              newScheduledAt: newScheduledAt,
-            )
-          : await appointmentService.reschedule(original.id, newScheduledAt);
+      final userId = _requireUserId();
+
+      final AppointmentModel created;
+      if (_useLocalData) {
+        created = await appointmentLocalRepository.reschedule(
+          userId: userId,
+          original: original,
+          newScheduledAt: newScheduledAt,
+        );
+      } else {
+        final remoteId = await _requireRemoteId(original.id);
+        final remote = await appointmentService.reschedule(
+          remoteId,
+          newScheduledAt,
+        );
+        created = await appointmentLocalRepository.rescheduleFromApi(
+          userId: userId,
+          originalLocalId: original.id,
+          created: remote,
+        );
+      }
 
       appointments = [
         for (final item in appointments)
@@ -251,25 +297,34 @@ class AppointmentController extends ChangeNotifier {
     return userId;
   }
 
+  /// Id da consulta na API. Com a API ligada, toda consulta da lista tem um.
+  Future<int> _requireRemoteId(int localId) async {
+    final remoteId = await appointmentLocalRepository.remoteIdOf(localId);
+    if (remoteId == null) {
+      throw StateError('A consulta $localId ainda não foi enviada à API.');
+    }
+    return remoteId;
+  }
+
   Future<bool> _changeStatus(
     AppointmentModel appointment,
     AppointmentStatusEnum status, {
     String? postNotes,
   }) async {
     final done = await _save<bool>(() async {
-      if (_useLocalData) {
-        await appointmentLocalRepository.updateStatus(
-          appointment.id,
-          status,
-          postNotes: postNotes,
-        );
-      } else {
+      if (!_useLocalData) {
+        final remoteId = await _requireRemoteId(appointment.id);
         await appointmentService.updateStatus(
-          appointment.id,
+          remoteId,
           status,
           postNotes: postNotes,
         );
       }
+      await appointmentLocalRepository.updateStatus(
+        appointment.id,
+        status,
+        postNotes: postNotes,
+      );
 
       appointments = [
         for (final item in appointments)

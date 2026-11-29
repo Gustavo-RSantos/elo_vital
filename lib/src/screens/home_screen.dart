@@ -1,12 +1,15 @@
 import 'package:elo_vital/src/controller/appointment_controller.dart';
 import 'package:elo_vital/src/controller/auth_controller.dart';
+import 'package:elo_vital/src/controller/notification_controller.dart';
 import 'package:elo_vital/src/controller/routine_controller.dart';
 import 'package:elo_vital/src/enums/activity_type_enum.dart';
 import 'package:elo_vital/src/enums/measurement_type_enum.dart';
 import 'package:elo_vital/src/enums/routine_status_enum.dart';
 import 'package:elo_vital/src/models/routine_item_model.dart';
+import 'package:elo_vital/src/screens/add_medicine_screen.dart';
 import 'package:elo_vital/src/screens/appointment_detail_screen.dart';
 import 'package:elo_vital/src/screens/confirm_medicine_screen.dart';
+import 'package:elo_vital/src/screens/notifications_screen.dart';
 import 'package:elo_vital/src/screens/register_measurement_screen.dart';
 import 'package:elo_vital/src/screens/water_screen.dart';
 import 'package:elo_vital/src/utils/app_date_format.dart';
@@ -91,6 +94,9 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final user = context.watch<AuthController>().currentUser;
+    final unreadNotifications = context
+        .watch<NotificationController>()
+        .unreadCount;
     final now = DateTime.now();
 
     return Scaffold(
@@ -110,6 +116,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     now,
                   ),
                   isOffline: routineController.isOfflineMode,
+                  unreadNotifications: unreadNotifications,
+                  onNotificationsTap: () => _open(const NotificationsScreen()),
                 ),
                 Padding(
                   padding: const EdgeInsets.all(24),
@@ -160,6 +168,12 @@ class _HomeScreenState extends State<HomeScreen> {
         DayProgressCardWidget(
           doneCount: routineController.doneCount,
           totalCount: routineController.totalCount,
+        ),
+        const SizedBox(height: 16),
+        OutlinedButton.icon(
+          onPressed: () => _open(const AddMedicineScreen()),
+          icon: const Icon(Icons.add_alarm),
+          label: const Text('Adicionar lembrete de remédio'),
         ),
         const SizedBox(height: 24),
         Text('Sua rotina de hoje', style: textTheme.titleLarge),

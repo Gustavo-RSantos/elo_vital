@@ -11,12 +11,18 @@ class HomeHeaderWidget extends StatelessWidget {
     required this.now,
     required this.syncLabel,
     this.isOffline = false,
+    this.unreadNotifications = 0,
+    required this.onNotificationsTap,
   });
 
   final String userName;
   final DateTime now;
   final String syncLabel;
   final bool isOffline;
+
+  /// Quantidade de avisos ainda não lidos (aparece no botão "Avisos").
+  final int unreadNotifications;
+  final VoidCallback onNotificationsTap;
 
   @override
   Widget build(BuildContext context) {
@@ -82,6 +88,16 @@ class HomeHeaderWidget extends StatelessWidget {
                     isOffline ? 'Sem conexão. Mostrando dados salvos' : syncLabel,
                     style: textTheme.bodySmall?.copyWith(color: Colors.white),
                   ),
+                ),
+                TextButton.icon(
+                  onPressed: onNotificationsTap,
+                  style: TextButton.styleFrom(foregroundColor: Colors.white),
+                  icon: Badge(
+                    isLabelVisible: unreadNotifications > 0,
+                    label: Text('$unreadNotifications'),
+                    child: const Icon(Icons.notifications_none),
+                  ),
+                  label: const Text('Avisos'),
                 ),
               ],
             ),

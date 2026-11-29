@@ -14,6 +14,10 @@ class RoutineItemModel {
   /// montada na hora a partir da agenda de consultas).
   final int? appointmentId;
 
+  /// Só nas tarefas que vieram da API: código do lembrete ("MED-12",
+  /// "AGUA-3" ou "MEDICAO-5"). O [id] continua sendo o da linha no SQLite.
+  final String? remoteCode;
+
   const RoutineItemModel({
     required this.id,
     required this.type,
@@ -22,11 +26,19 @@ class RoutineItemModel {
     required this.scheduledAt,
     required this.status,
     this.appointmentId,
+    this.remoteCode,
   });
 
   bool get isDone => status == RoutineStatusEnum.done;
 
   bool get isSkipped => status == RoutineStatusEnum.skipped;
+
+  /// A situação desta tarefa é enviada para a API? Não é, nas tarefas locais
+  /// nem nas medições (a medição fica feita quando o valor é registrado).
+  bool get syncsStatusWithApi {
+    final code = remoteCode;
+    return code != null && !code.startsWith('MEDICAO-');
+  }
 
   RoutineItemModel copyWith({RoutineStatusEnum? status}) {
     return RoutineItemModel(
@@ -37,22 +49,53 @@ class RoutineItemModel {
       scheduledAt: scheduledAt,
       status: status ?? this.status,
       appointmentId: appointmentId,
+      remoteCode: remoteCode,
     );
   }
 
-  /// Contrato sugerido com a API: {"id": 1, "type": "medicine", "title": "...",
-  /// "subtitle": "...", "scheduledAt": "2026-11-20T07:30:00",
-  /// "status": "pending" | "done" | "skipped"}.
-  /// Os valores de `type` são os nomes do ActivityTypeEnum. Ajustar com o backend.
-  factory RoutineItemModel.fromJson(Map<String, dynamic> json) {
+  static final RegExp _detailRegExp = RegExp(r'^(.*?)\s*\((.*)\)$');
+
+  /// Formato do `LembreteItemResponse` da API: {"id": "MED-1", "horario":
+  /// "07:30", "tipo": "medication" | "water" | "measurement", "descricao":
+  /// "Losartana (50 mg)", "status": "pending" | "done" | "missed"}.
+  ///
+  /// A `descricao` vira título e subtítulo: o que vem entre parênteses
+  /// ("50 mg", "250 ml") fica no subtítulo. O [id] é provisório (0) e só passa
+  /// a valer depois de salvo no SQLite. Devolve null para tipos desconhecidos.
+  static RoutineItemModel? tryFromApi(
+    Map<String, dynamic> json, {
+    required DateTime day,
+  }) {
+    final type = switch (json['tipo'] as String) {
+      'medication' => ActivityTypeEnum.medicine,
+      'water' => ActivityTypeEnum.water,
+      'measurement' => ActivityTypeEnum.measurement,
+      _ => null,
+    };
+    if (type == null) return null;
+
+    final time = (json['horario'] as String).split(':');
+    final description = json['descricao'] as String;
+    final match = _detailRegExp.firstMatch(description);
+
     return RoutineItemModel(
-      id: json['id'] as int,
-      type: ActivityTypeEnum.values.byName(json['type'] as String),
-      title: json['title'] as String,
-      subtitle: json['subtitle'] as String,
-      scheduledAt: DateTime.parse(json['scheduledAt'] as String),
-      status: RoutineStatusEnum.values.byName(json['status'] as String),
-      appointmentId: json['appointmentId'] as int?,
+      id: 0,
+      type: type,
+      title: match?.group(1) ?? description,
+      subtitle: match?.group(2) ?? '',
+      scheduledAt: DateTime(
+        day.year,
+        day.month,
+        day.day,
+        int.parse(time[0]),
+        int.parse(time[1]),
+      ),
+      status: switch (json['status'] as String) {
+        'done' => RoutineStatusEnum.done,
+        'missed' => RoutineStatusEnum.skipped,
+        _ => RoutineStatusEnum.pending,
+      },
+      remoteCode: json['id'] as String,
     );
   }
 }

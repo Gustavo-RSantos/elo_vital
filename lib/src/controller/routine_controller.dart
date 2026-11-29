@@ -1,6 +1,3 @@
-import 'dart:async';
-import 'dart:io';
-
 import 'package:elo_vital/src/controller/appointment_controller.dart';
 import 'package:elo_vital/src/database/routine_local_repository.dart';
 import 'package:elo_vital/src/enums/activity_type_enum.dart';
@@ -8,6 +5,7 @@ import 'package:elo_vital/src/enums/appointment_status_enum.dart';
 import 'package:elo_vital/src/enums/environment_enum.dart';
 import 'package:elo_vital/src/enums/routine_status_enum.dart';
 import 'package:elo_vital/src/models/routine_item_model.dart';
+import 'package:elo_vital/src/services/medication_service.dart';
 import 'package:elo_vital/src/services/routine_service.dart';
 import 'package:elo_vital/src/utils/app_date_format.dart';
 import 'package:elo_vital/src/utils/error_message_helper.dart';
@@ -21,11 +19,13 @@ import 'package:flutter/foundation.dart';
 class RoutineController extends ChangeNotifier {
   final RoutineLocalRepository routineLocalRepository;
   final RoutineService routineService;
+  final MedicationService medicationService;
   final AppointmentController appointmentController;
 
   RoutineController({
     required this.routineLocalRepository,
     required this.routineService,
+    required this.medicationService,
     required this.appointmentController,
   }) {
     // Quando uma consulta muda, a rotina do Início se atualiza.
@@ -37,6 +37,10 @@ class RoutineController extends ChangeNotifier {
   bool isOfflineMode = false;
   String? errorMessage;
   DateTime? lastSync;
+
+  /// Estado do cadastro de um lembrete de remédio (tela "Novo remédio").
+  bool isSavingMedicine = false;
+  String? medicineErrorMessage;
 
   bool get _useLocalData => EnvironmentEnum.useLocalData.value == 'true';
 
@@ -104,15 +108,76 @@ class RoutineController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      await routineLocalRepository.setStatus(item.id, status);
-      if (!_useLocalData) {
+      // Com a API, ela é avisada primeiro: se falhar, o banco local não muda
+      // e a tela volta ao estado anterior.
+      if (!_useLocalData && previous.syncsStatusWithApi) {
         // TODO(API): guardar numa fila de sincronização quando estiver offline.
-        await routineService.setStatus(item.id, status);
+        await routineService.setStatus(previous.remoteCode!, status);
       }
+      await routineLocalRepository.setStatus(item.id, status);
     } catch (error) {
       _storedItems[index] = previous;
       errorMessage = ErrorMessageHelper.fromException(error);
     }
+    notifyListeners();
+  }
+
+  /// Cria um lembrete de remédio: nome, dosagem (opcional) e um ou mais
+  /// horários ("HH:mm", 24 horas). Devolve true se deu certo.
+  ///
+  /// Com a API, o remédio é cadastrado no servidor (os horários viram
+  /// lembretes diários e o servidor manda o aviso na hora certa) e a rotina de
+  /// hoje é recarregada. Com dados locais, as tarefas são criadas só para hoje.
+  Future<bool> addMedicine({
+    required int userId,
+    required String name,
+    String? dosage,
+    required List<String> times,
+  }) async {
+    isSavingMedicine = true;
+    medicineErrorMessage = null;
+    notifyListeners();
+
+    try {
+      final cleanName = name.trim();
+      final cleanDosage = dosage?.trim() ?? '';
+
+      if (_useLocalData) {
+        final today = AppDateFormat.startOfDay(DateTime.now());
+        await routineLocalRepository.addMedicine(
+          userId: userId,
+          day: today,
+          name: cleanName,
+          dosage: cleanDosage,
+          times: times.map(_parseTime).toList(),
+        );
+        _storedItems = await routineLocalRepository.getDay(
+          userId: userId,
+          day: today,
+        );
+      } else {
+        await medicationService.create(
+          name: cleanName,
+          dosage: cleanDosage.isEmpty ? null : cleanDosage,
+          times: times,
+        );
+        // O remédio já foi salvo. Se recarregar a rotina falhar, o aviso de
+        // erro aparece no Início e a pessoa pode puxar a tela para atualizar.
+        await loadToday(userId);
+      }
+      return true;
+    } catch (error) {
+      medicineErrorMessage = ErrorMessageHelper.fromException(error);
+      return false;
+    } finally {
+      isSavingMedicine = false;
+      notifyListeners();
+    }
+  }
+
+  void clearMedicineError() {
+    if (medicineErrorMessage == null) return;
+    medicineErrorMessage = null;
     notifyListeners();
   }
 
@@ -127,6 +192,8 @@ class RoutineController extends ChangeNotifier {
   /// Limpa os dados ao sair da conta.
   void clear() {
     _storedItems = [];
+    isSavingMedicine = false;
+    medicineErrorMessage = null;
     isLoading = false;
     isOfflineMode = false;
     errorMessage = null;
@@ -138,6 +205,12 @@ class RoutineController extends ChangeNotifier {
   void dispose() {
     appointmentController.removeListener(notifyListeners);
     super.dispose();
+  }
+
+  /// "08:30" vira uma data com hora 8 e minuto 30 (o dia não importa).
+  DateTime _parseTime(String time) {
+    final parts = time.split(':');
+    return DateTime(2000, 1, 1, int.parse(parts[0]), int.parse(parts[1]));
   }
 
   /// Consultas de hoje (agendadas ou realizadas) no formato da rotina. O id é
@@ -168,18 +241,23 @@ class RoutineController extends ChangeNotifier {
 
   Future<void> _loadFromApi(int userId, DateTime today) async {
     try {
-      _storedItems = await routineService.fetchDay(today);
+      final items = await routineService.fetchDay(today);
       await routineLocalRepository.replaceDay(
         userId: userId,
         day: today,
-        items: _storedItems,
+        items: items,
+      );
+      // Relê do SQLite: cada tarefa ganha o id local, e a tela usa a mesma
+      // lista tanto online quanto offline.
+      _storedItems = await routineLocalRepository.getDay(
+        userId: userId,
+        day: today,
       );
       isOfflineMode = false;
-    } on TimeoutException catch (error) {
-      await _loadFromCache(userId, today, error);
-    } on SocketException catch (error) {
-      await _loadFromCache(userId, today, error);
-    } on HttpException catch (error) {
+    } catch (error) {
+      // Só falhas de conexão ou do servidor mostram o cache. Sessão vencida e
+      // outros erros aparecem como erro.
+      if (!ErrorMessageHelper.isConnectivityError(error)) rethrow;
       await _loadFromCache(userId, today, error);
     }
   }

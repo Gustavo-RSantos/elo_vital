@@ -22,9 +22,11 @@ class HealthClassifier {
 
   /// Em jejum ou antes da refeição: de 70 a 99 mg/dL.
   /// Depois da refeição: de 70 a 139 mg/dL.
+  /// Sem o momento (medições vindas da API), vale a faixa mais rígida, que é a
+  /// opção mais segura: avisa a mais em vez de a menos.
   static ReadingStatusEnum glucose({
     required int value,
-    required GlucoseMomentEnum moment,
+    GlucoseMomentEnum? moment,
   }) {
     final upperLimit = moment == GlucoseMomentEnum.afterMeal ? 140 : 100;
     if (value < 70 || value >= upperLimit) return ReadingStatusEnum.attention;

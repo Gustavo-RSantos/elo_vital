@@ -8,9 +8,16 @@ import 'package:sqflite/sqflite.dart';
 /// Versão 2: routine_items (Bloco 3).
 /// Versão 3: coluna status em routine_items, measurements e water_logs (Bloco 4).
 /// Versão 4: appointments e appointment_reminders (Bloco 5).
+/// Versão 5: notifications (Bloco 6).
+/// Versão 6: coluna remote_code em routine_items (código do lembrete na API).
+/// Versão 7: coluna remote_id em appointments, water_logs e measurements (id do
+///           registro na API, usado para sincronizar e como cache offline).
+///
+/// A versão 6 junta as duas mudanças de forma que funciona em qualquer ponto de
+/// partida (banco na versão 4 ou na 5, com ou sem a tabela de notificações).
 class AppDatabase {
   static const String _databaseName = 'elo_vital.db';
-  static const int _databaseVersion = 4;
+  static const int _databaseVersion = 7;
 
   Database? _database;
 
@@ -37,6 +44,7 @@ class AppDatabase {
     await _createMeasurementsTable(db);
     await _createWaterLogsTable(db);
     await _createAppointmentsTables(db);
+    await _createNotificationsTable(db);
   }
 
   /// Atualização de quem já tinha o app instalado.
@@ -57,6 +65,30 @@ class AppDatabase {
     if (oldVersion < 4) {
       await _createAppointmentsTables(db);
     }
+    if (oldVersion < 6) {
+      // Os dois passos são seguros de repetir: um banco na versão 5 pode ter
+      // vindo do Bloco 6 (tem notifications, sem remote_code) ou do patch da
+      // API (tem remote_code, sem notifications).
+      await _createNotificationsTable(db);
+      await _addColumnIfMissing(db, 'routine_items', 'remote_code', 'TEXT');
+    }
+    if (oldVersion < 7) {
+      await _addColumnIfMissing(db, 'appointments', 'remote_id', 'INTEGER');
+      await _addColumnIfMissing(db, 'water_logs', 'remote_id', 'INTEGER');
+      await _addColumnIfMissing(db, 'measurements', 'remote_id', 'INTEGER');
+    }
+  }
+
+  Future<void> _addColumnIfMissing(
+    Database db,
+    String table,
+    String column,
+    String type,
+  ) async {
+    final columns = await db.rawQuery('PRAGMA table_info($table)');
+    if (columns.any((row) => row['name'] == column)) return;
+
+    await db.execute('ALTER TABLE $table ADD COLUMN $column $type');
   }
 
   Future<void> _createUsersTable(Database db) {
@@ -91,7 +123,8 @@ class AppDatabase {
         subtitle TEXT NOT NULL,
         scheduled_at TEXT NOT NULL,
         is_done INTEGER NOT NULL DEFAULT 0,
-        status TEXT NOT NULL DEFAULT 'pending'
+        status TEXT NOT NULL DEFAULT 'pending',
+        remote_code TEXT
       )
     ''');
   }
@@ -121,7 +154,8 @@ class AppDatabase {
         diastolic INTEGER,
         glucose INTEGER,
         glucose_moment TEXT,
-        measured_at TEXT NOT NULL
+        measured_at TEXT NOT NULL,
+        remote_id INTEGER
       )
     ''');
   }
@@ -132,7 +166,8 @@ class AppDatabase {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL,
         amount_ml INTEGER NOT NULL,
-        logged_at TEXT NOT NULL
+        logged_at TEXT NOT NULL,
+        remote_id INTEGER
       )
     ''');
   }
@@ -149,7 +184,8 @@ class AppDatabase {
         preparation TEXT,
         status TEXT NOT NULL DEFAULT 'scheduled',
         post_notes TEXT,
-        origin_appointment_id INTEGER
+        origin_appointment_id INTEGER,
+        remote_id INTEGER
       )
     ''');
 
@@ -158,6 +194,22 @@ class AppDatabase {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         appointment_id INTEGER NOT NULL,
         minutes_before INTEGER NOT NULL
+      )
+    ''');
+  }
+
+  Future<void> _createNotificationsTable(Database db) {
+    return db.execute('''
+      CREATE TABLE IF NOT EXISTS notifications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        message_id TEXT,
+        type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        received_at TEXT NOT NULL,
+        is_read INTEGER NOT NULL DEFAULT 0,
+        reference_id INTEGER
       )
     ''');
   }

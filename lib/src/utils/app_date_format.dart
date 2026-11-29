@@ -68,6 +68,15 @@ class AppDateFormat {
     return 'Boa noite';
   }
 
+  /// Ex.: "Hoje, 08:30", "Ontem, 18:00" ou "20/11/2026 às 08:30".
+  static String dayAndTime(DateTime date, DateTime now) {
+    final clock = time(date);
+    final daysAgo = daysBetween(date, now);
+    if (daysAgo == 0) return 'Hoje, $clock';
+    if (daysAgo == 1) return 'Ontem, $clock';
+    return '${shortDate(date)} às $clock';
+  }
+
   /// Ex.: "Sincronizado há 2 min".
   static String syncLabel(DateTime? lastSync, DateTime now) {
     if (lastSync == null) return 'Ainda não sincronizado';

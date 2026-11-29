@@ -32,6 +32,17 @@ class AppSettingsLocalRepository {
     await db.delete(_table, where: 'setting_key = ?', whereArgs: [_sessionUserIdKey]);
   }
 
+  /// Meta diária de água escolhida pela pessoa (ml), ou null se ainda não
+  /// mudou o padrão. Fica guardada por usuário neste aparelho.
+  Future<int?> getWaterGoalMl(int userId) async {
+    final value = await _read('water_goal_ml_$userId');
+    return value == null ? null : int.tryParse(value);
+  }
+
+  Future<void> setWaterGoalMl(int userId, int goalMl) {
+    return _write('water_goal_ml_$userId', goalMl.toString());
+  }
+
   Future<String?> _read(String key) async {
     final db = await appDatabase.database;
     final rows = await db.query(

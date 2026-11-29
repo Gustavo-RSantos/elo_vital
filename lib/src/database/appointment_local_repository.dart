@@ -2,6 +2,7 @@ import 'package:elo_vital/src/database/app_database.dart';
 import 'package:elo_vital/src/enums/appointment_status_enum.dart';
 import 'package:elo_vital/src/models/appointment_local_entity.dart';
 import 'package:elo_vital/src/models/appointment_model.dart';
+import 'package:elo_vital/src/models/appointment_remote_model.dart';
 import 'package:sqflite/sqflite.dart';
 
 /// Consultas salvas no celular (com os lembretes escolhidos para cada uma).
@@ -15,17 +16,21 @@ class AppointmentLocalRepository {
 
   /// Todas as consultas do usuário, da mais antiga para a mais nova. Com
   /// [seedIfEmpty], cria consultas de exemplo uma única vez por usuário (só
-  /// para os dados locais de teste).
+  /// para os dados locais de teste). Com [remoteOnly], devolve só as que vieram
+  /// da API (o cache usado com USE_LOCAL_DATA=false).
   Future<List<AppointmentModel>> getAll({
     required int userId,
     bool seedIfEmpty = false,
+    bool remoteOnly = false,
   }) async {
     final db = await appDatabase.database;
     if (seedIfEmpty) await _seedOnce(db, userId);
 
     final rows = await db.query(
       _table,
-      where: 'user_id = ?',
+      where: remoteOnly
+          ? 'user_id = ? AND remote_id IS NOT NULL'
+          : 'user_id = ?',
       whereArgs: [userId],
       orderBy: 'scheduled_at ASC',
     );
@@ -88,7 +93,7 @@ class AppointmentLocalRepository {
     final db = await appDatabase.database;
     await db.update(
       _table,
-      {'status': status.name, if (postNotes != null) 'post_notes': postNotes},
+      {'status': status.name, 'post_notes': ?postNotes},
       where: 'id = ?',
       whereArgs: [id],
     );
@@ -123,6 +128,204 @@ class AppointmentLocalRepository {
       );
       return created;
     });
+  }
+
+  /// Id da consulta na API, ou null se ela só existe no celular.
+  Future<int?> remoteIdOf(int localId) async {
+    final db = await appDatabase.database;
+    final rows = await db.query(
+      _table,
+      columns: ['remote_id'],
+      where: 'id = ?',
+      whereArgs: [localId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return rows.first['remote_id'] as int?;
+  }
+
+  /// Troca as consultas que vieram da API pelas recebidas agora (cache
+  /// offline). Quem já existia mantém o id local; quem sumiu da API é apagado.
+  /// Consultas só locais (sem `remote_id`) não são tocadas.
+  Future<void> syncFromApi({
+    required int userId,
+    required List<AppointmentRemoteModel> remote,
+  }) async {
+    final db = await appDatabase.database;
+
+    await db.transaction((txn) async {
+      final existing = await txn.query(
+        _table,
+        columns: ['id', 'remote_id'],
+        where: 'user_id = ? AND remote_id IS NOT NULL',
+        whereArgs: [userId],
+      );
+      final localByRemote = <int, int>{
+        for (final row in existing) row['remote_id'] as int: row['id'] as int,
+      };
+
+      // 1ª passada: grava ou atualiza cada consulta e os seus lembretes.
+      for (final item in remote) {
+        final values = _remoteValues(userId, item);
+        final existingLocalId = localByRemote[item.remoteId];
+
+        final int localId;
+        if (existingLocalId == null) {
+          localId = await txn.insert(_table, values);
+          localByRemote[item.remoteId] = localId;
+        } else {
+          localId = existingLocalId;
+          await txn.update(
+            _table,
+            values,
+            where: 'id = ?',
+            whereArgs: [localId],
+          );
+          await txn.delete(
+            _remindersTable,
+            where: 'appointment_id = ?',
+            whereArgs: [localId],
+          );
+        }
+        await _insertReminders(txn, localId, item.reminderMinutes);
+      }
+
+      // 2ª passada: liga cada remarcação ou retorno à consulta de origem, já
+      // com o id local (a origem pode ter sido gravada depois na 1ª passada).
+      for (final item in remote) {
+        final originRemoteId = item.remoteOriginId;
+        await txn.update(
+          _table,
+          {
+            'origin_appointment_id': originRemoteId == null
+                ? null
+                : localByRemote[originRemoteId],
+          },
+          where: 'id = ?',
+          whereArgs: [localByRemote[item.remoteId]],
+        );
+      }
+
+      // Apaga as que não vieram mais da API.
+      final received = remote.map((item) => item.remoteId).toSet();
+      for (final entry in localByRemote.entries) {
+        if (received.contains(entry.key)) continue;
+
+        await txn.delete(
+          _remindersTable,
+          where: 'appointment_id = ?',
+          whereArgs: [entry.value],
+        );
+        await txn.delete(_table, where: 'id = ?', whereArgs: [entry.value]);
+      }
+    });
+  }
+
+  /// Guarda no celular uma consulta que acabou de ser criada na API.
+  Future<AppointmentModel> addFromApi({
+    required int userId,
+    required AppointmentRemoteModel remote,
+  }) async {
+    final db = await appDatabase.database;
+
+    return db.transaction((txn) async {
+      final originLocalId = await _localIdOfRemote(txn, remote.remoteOriginId);
+      return _insertRemote(txn, userId, remote, originLocalId);
+    });
+  }
+
+  /// Guarda a nova consulta criada ao remarcar na API e marca a original como
+  /// "Remarcada".
+  Future<AppointmentModel> rescheduleFromApi({
+    required int userId,
+    required int originalLocalId,
+    required AppointmentRemoteModel created,
+  }) async {
+    final db = await appDatabase.database;
+
+    return db.transaction((txn) async {
+      final model = await _insertRemote(txn, userId, created, originalLocalId);
+      await txn.update(
+        _table,
+        {'status': AppointmentStatusEnum.rescheduled.name},
+        where: 'id = ?',
+        whereArgs: [originalLocalId],
+      );
+      return model;
+    });
+  }
+
+  Future<AppointmentModel> _insertRemote(
+    DatabaseExecutor executor,
+    int userId,
+    AppointmentRemoteModel remote,
+    int? originLocalId,
+  ) async {
+    final id = await executor.insert(_table, {
+      ..._remoteValues(userId, remote),
+      'origin_appointment_id': originLocalId,
+    });
+    await _insertReminders(executor, id, remote.reminderMinutes);
+
+    return AppointmentLocalEntity(
+      id: id,
+      userId: userId,
+      specialty: remote.specialty,
+      doctorName: remote.doctorName,
+      scheduledAt: remote.scheduledAt,
+      location: remote.location,
+      preparation: remote.preparation,
+      status: remote.status,
+      postNotes: remote.postNotes,
+      originAppointmentId: originLocalId,
+    ).toModel(reminderMinutes: remote.reminderMinutes);
+  }
+
+  Future<int?> _localIdOfRemote(
+    DatabaseExecutor executor,
+    int? remoteId,
+  ) async {
+    if (remoteId == null) return null;
+
+    final rows = await executor.query(
+      _table,
+      columns: ['id'],
+      where: 'remote_id = ?',
+      whereArgs: [remoteId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return rows.first['id'] as int;
+  }
+
+  Map<String, Object?> _remoteValues(
+    int userId,
+    AppointmentRemoteModel remote,
+  ) {
+    return {
+      'user_id': userId,
+      'specialty': remote.specialty,
+      'doctor_name': remote.doctorName,
+      'scheduled_at': remote.scheduledAt.toIso8601String(),
+      'location': remote.location,
+      'preparation': remote.preparation,
+      'status': remote.status.name,
+      'post_notes': remote.postNotes,
+      'remote_id': remote.remoteId,
+    };
+  }
+
+  Future<void> _insertReminders(
+    DatabaseExecutor executor,
+    int appointmentId,
+    List<int> reminderMinutes,
+  ) async {
+    for (final minutes in reminderMinutes) {
+      await executor.insert(_remindersTable, {
+        'appointment_id': appointmentId,
+        'minutes_before': minutes,
+      });
+    }
   }
 
   Future<AppointmentModel> _insert(

@@ -68,8 +68,10 @@ class ActivityCardWidget extends StatelessWidget {
                     ),
                     const SizedBox(height: 8),
                     Text(item.title, style: textTheme.titleSmall),
-                    const SizedBox(height: 2),
-                    Text(item.subtitle, style: textTheme.bodySmall),
+                    if (item.subtitle.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(item.subtitle, style: textTheme.bodySmall),
+                    ],
                     if (actionLabel != null) ...[
                       const SizedBox(height: 12),
                       _buildActions(context, actionLabel),

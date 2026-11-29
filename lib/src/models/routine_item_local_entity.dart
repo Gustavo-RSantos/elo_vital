@@ -12,6 +12,9 @@ class RoutineItemLocalEntity {
   final DateTime scheduledAt;
   final RoutineStatusEnum status;
 
+  /// Código do lembrete na API ("MED-12"...). Nulo nos dados só locais.
+  final String? remoteCode;
+
   const RoutineItemLocalEntity({
     this.id,
     required this.userId,
@@ -20,6 +23,7 @@ class RoutineItemLocalEntity {
     required this.subtitle,
     required this.scheduledAt,
     required this.status,
+    this.remoteCode,
   });
 
   factory RoutineItemLocalEntity.fromMap(Map<String, Object?> map) {
@@ -31,21 +35,24 @@ class RoutineItemLocalEntity {
       subtitle: map['subtitle'] as String,
       scheduledAt: DateTime.parse(map['scheduled_at'] as String),
       status: RoutineStatusEnum.values.byName(map['status'] as String),
+      remoteCode: map['remote_code'] as String?,
     );
   }
 
+  /// O id do model não é usado: o SQLite cria o id da linha. O vínculo com a
+  /// API é o [remoteCode].
   factory RoutineItemLocalEntity.fromModel(
     RoutineItemModel model, {
     required int userId,
   }) {
     return RoutineItemLocalEntity(
-      id: model.id,
       userId: userId,
       type: model.type,
       title: model.title,
       subtitle: model.subtitle,
       scheduledAt: model.scheduledAt,
       status: model.status,
+      remoteCode: model.remoteCode,
     );
   }
 
@@ -58,6 +65,7 @@ class RoutineItemLocalEntity {
       'subtitle': subtitle,
       'scheduled_at': scheduledAt.toIso8601String(),
       'status': status.name,
+      'remote_code': remoteCode,
       // Coluna antiga (versão 2 do banco), mantida em sincronia com o status.
       'is_done': status == RoutineStatusEnum.done ? 1 : 0,
     };
@@ -71,6 +79,7 @@ class RoutineItemLocalEntity {
       subtitle: subtitle,
       scheduledAt: scheduledAt,
       status: status,
+      remoteCode: remoteCode,
     );
   }
 }

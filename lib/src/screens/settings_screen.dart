@@ -1,6 +1,7 @@
 import 'package:elo_vital/src/controller/appointment_controller.dart';
 import 'package:elo_vital/src/controller/auth_controller.dart';
 import 'package:elo_vital/src/controller/measurement_controller.dart';
+import 'package:elo_vital/src/controller/notification_controller.dart';
 import 'package:elo_vital/src/controller/routine_controller.dart';
 import 'package:elo_vital/src/controller/water_controller.dart';
 import 'package:elo_vital/src/screens/login_screen.dart';
@@ -46,6 +47,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final measurementController = context.read<MeasurementController>();
     final waterController = context.read<WaterController>();
     final appointmentController = context.read<AppointmentController>();
+    final notificationController = context.read<NotificationController>();
+    // O aparelho é desvinculado antes de encerrar a sessão, porque o aviso ao
+    // backend usa o token da sessão.
+    await notificationController.signOut();
     await authController.logout();
     routineController.clear();
     measurementController.clear();

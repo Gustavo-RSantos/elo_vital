@@ -44,16 +44,44 @@ class _WaterScreenState extends State<WaterScreen> {
 
     final waterController = context.read<WaterController>();
     final routineController = context.read<RoutineController>();
+    final routineItem = widget.routineItem;
+
+    // Com a API, marcar o lembrete de água como feito já registra a água no
+    // servidor (com a quantidade do lembrete). Registrar também aqui contaria
+    // o mesmo copo duas vezes, então só o lembrete é marcado e a lista é
+    // recarregada.
+    if (routineItem != null &&
+        waterController.usesApi &&
+        routineItem.syncsStatusWithApi) {
+      await routineController.setStatus(routineItem, RoutineStatusEnum.done);
+      await waterController.loadToday(userId);
+      return;
+    }
 
     final success = await waterController.addWater(
       userId: userId,
       amountMl: amountMl,
     );
 
-    final routineItem = widget.routineItem;
     if (success && routineItem != null) {
       await routineController.setStatus(routineItem, RoutineStatusEnum.done);
     }
+  }
+
+  /// Abre a escolha da meta diária e guarda a nova meta.
+  Future<void> _editGoal() async {
+    final userId = context.read<AuthController>().currentUser?.id;
+    if (userId == null) return;
+
+    final waterController = context.read<WaterController>();
+    final newGoal = await showDialog<int>(
+      context: context,
+      builder: (context) =>
+          _GoalDialog(initialGoalMl: waterController.dailyGoalMl),
+    );
+
+    if (newGoal == null || newGoal == waterController.dailyGoalMl) return;
+    await waterController.setDailyGoal(userId: userId, goalMl: newGoal);
   }
 
   @override
@@ -70,17 +98,29 @@ class _WaterScreenState extends State<WaterScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
-                    'Meta de hoje: ${AppNumberFormat.ml(WaterController.dailyGoalMl)}',
-                    textAlign: TextAlign.center,
-                    style: textTheme.titleMedium,
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          'Meta de hoje: ${AppNumberFormat.ml(waterController.dailyGoalMl)}',
+                          textAlign: TextAlign.center,
+                          style: textTheme.titleMedium,
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: _editGoal,
+                        icon: const Icon(Icons.edit_outlined),
+                        tooltip: 'Mudar a meta de água',
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 24),
                   Center(child: WaterGlassWidget(progress: waterController.progress)),
                   const SizedBox(height: 24),
                   Text(
                     '${AppNumberFormat.ml(waterController.totalMl)} de '
-                    '${AppNumberFormat.ml(WaterController.dailyGoalMl)}',
+                    '${AppNumberFormat.ml(waterController.dailyGoalMl)}',
                     textAlign: TextAlign.center,
                     style: textTheme.headlineSmall,
                   ),
@@ -173,6 +213,74 @@ class _WaterScreenState extends State<WaterScreen> {
           },
         ),
       ),
+    );
+  }
+}
+
+/// Escolha da meta diária de água: botões grandes de menos e mais, de 250 em
+/// 250 ml. Devolve a nova meta (ml) ao salvar, ou nada ao cancelar.
+class _GoalDialog extends StatefulWidget {
+  const _GoalDialog({required this.initialGoalMl});
+
+  final int initialGoalMl;
+
+  @override
+  State<_GoalDialog> createState() => _GoalDialogState();
+}
+
+class _GoalDialogState extends State<_GoalDialog> {
+  late int goalMl = widget.initialGoalMl;
+
+  void _change(int delta) {
+    setState(() {
+      goalMl = (goalMl + delta)
+          .clamp(WaterController.minGoalMl, WaterController.maxGoalMl)
+          .toInt();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+
+    return AlertDialog(
+      title: const Text('Meta de água por dia'),
+      content: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          IconButton.filledTonal(
+            onPressed: goalMl > WaterController.minGoalMl
+                ? () => _change(-WaterController.goalStepMl)
+                : null,
+            icon: const Icon(Icons.remove),
+            tooltip: 'Diminuir a meta',
+          ),
+          Expanded(
+            child: Text(
+              AppNumberFormat.ml(goalMl),
+              textAlign: TextAlign.center,
+              style: textTheme.headlineSmall,
+            ),
+          ),
+          IconButton.filledTonal(
+            onPressed: goalMl < WaterController.maxGoalMl
+                ? () => _change(WaterController.goalStepMl)
+                : null,
+            icon: const Icon(Icons.add),
+            tooltip: 'Aumentar a meta',
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, goalMl),
+          child: const Text('Salvar'),
+        ),
+      ],
     );
   }
 }

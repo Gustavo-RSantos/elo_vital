@@ -1,44 +1,32 @@
-import 'dart:convert';
-import 'dart:io';
-
-import 'package:elo_vital/src/enums/environment_enum.dart';
 import 'package:elo_vital/src/enums/glucose_moment_enum.dart';
 import 'package:elo_vital/src/models/measurement_model.dart';
-import 'package:elo_vital/src/services/auth_service.dart';
-import 'package:http/http.dart' as http;
+import 'package:elo_vital/src/services/api_client.dart';
 
 /// Medições de saúde pela API. Só é usado com USE_LOCAL_DATA=false.
 ///
-/// Contrato sugerido (ajustar com o backend):
-/// POST /measurements/blood-pressure {"systolic", "diastolic", "measuredAt"}
-/// POST /measurements/glucose        {"value", "moment", "measuredAt"}
-/// GET  /measurements?limit=5
-/// As respostas seguem o formato do MeasurementModel.fromJson.
+/// Rotas usadas (em /api/idosos/{idosoId}):
+/// POST /medicoes  {"tipo": "PRESSAO", "dataHora", "sistolicaMmhg",
+///                  "diastolicaMmhg"}
+/// POST /medicoes  {"tipo": "GLICEMIA", "dataHora", "valorMgdl"}
+/// GET  /medicoes?periodo=30d&consolidado=false
+///
+/// Atenção: a API ainda não guarda o momento da glicemia (jejum, antes ou
+/// depois da refeição). O momento só vale na tela logo após o registro.
 class MeasurementService {
-  static const Duration _timeout = Duration(seconds: 5);
+  final ApiClient api;
 
-  final AuthService authService;
-
-  MeasurementService({required this.authService});
-
-  Map<String, String> get _headers {
-    final token = authService.accessToken;
-
-    return {
-      'Content-Type': 'application/json',
-      if (token != null) 'Authorization': 'Bearer $token',
-    };
-  }
+  MeasurementService({required this.api});
 
   Future<MeasurementModel> addBloodPressure({
     required int systolic,
     required int diastolic,
     required DateTime measuredAt,
   }) {
-    return _post('/measurements/blood-pressure', {
-      'systolic': systolic,
-      'diastolic': diastolic,
-      'measuredAt': measuredAt.toIso8601String(),
+    return _post({
+      'tipo': 'PRESSAO',
+      'dataHora': measuredAt.toUtc().toIso8601String(),
+      'sistolicaMmhg': systolic,
+      'diastolicaMmhg': diastolic,
     });
   }
 
@@ -47,43 +35,34 @@ class MeasurementService {
     required GlucoseMomentEnum moment,
     required DateTime measuredAt,
   }) {
-    return _post('/measurements/glucose', {
-      'value': value,
-      'moment': moment.name,
-      'measuredAt': measuredAt.toIso8601String(),
+    return _post({
+      'tipo': 'GLICEMIA',
+      'dataHora': measuredAt.toUtc().toIso8601String(),
+      'valorMgdl': value,
     });
   }
 
+  /// As medições mais recentes, da mais nova para a mais antiga. A API devolve
+  /// do mais antigo para o mais novo, então a lista é invertida aqui.
   Future<List<MeasurementModel>> fetchRecent({int limit = 5}) async {
-    final uri = Uri.parse(
-      '${EnvironmentEnum.apiBaseUrl.value}/measurements?limit=$limit',
-    );
+    final list =
+        await api.get(
+              '/idosos/${api.requireIdosoId}/medicoes',
+              query: {'periodo': '30d', 'consolidado': 'false'},
+            )
+            as List<dynamic>;
 
-    final response = await http.get(uri, headers: _headers).timeout(_timeout);
-    _checkStatus(response);
-
-    final list = jsonDecode(utf8.decode(response.bodyBytes)) as List<dynamic>;
-    return list
+    final measurements = list
         .map((json) => MeasurementModel.fromJson(json as Map<String, dynamic>))
-        .toList();
+        .toList()
+      ..sort((a, b) => b.measuredAt.compareTo(a.measuredAt));
+    return measurements.take(limit).toList();
   }
 
-  Future<MeasurementModel> _post(String path, Map<String, Object?> body) async {
-    final uri = Uri.parse('${EnvironmentEnum.apiBaseUrl.value}$path');
-
-    final response = await http
-        .post(uri, headers: _headers, body: jsonEncode(body))
-        .timeout(_timeout);
-    _checkStatus(response);
-
-    return MeasurementModel.fromJson(
-      jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>,
-    );
-  }
-
-  void _checkStatus(http.Response response) {
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw HttpException('Erro ${response.statusCode} ao falar com o servidor.');
-    }
+  Future<MeasurementModel> _post(Map<String, Object?> body) async {
+    final json =
+        await api.post('/idosos/${api.requireIdosoId}/medicoes', body: body)
+            as Map<String, dynamic>;
+    return MeasurementModel.fromJson(json);
   }
 }

@@ -1,45 +1,31 @@
-import 'dart:convert';
-import 'dart:io';
-
-import 'package:elo_vital/src/enums/environment_enum.dart';
 import 'package:elo_vital/src/models/water_log_model.dart';
-import 'package:elo_vital/src/services/auth_service.dart';
+import 'package:elo_vital/src/services/api_client.dart';
 import 'package:elo_vital/src/utils/app_date_format.dart';
-import 'package:http/http.dart' as http;
 
 /// Registros de água pela API. Só é usado com USE_LOCAL_DATA=false.
 ///
-/// Contrato sugerido (ajustar com o backend):
-/// GET    /water?date=2026-11-20  ->  [{"id", "amountMl", "loggedAt"}]
-/// POST   /water {"amountMl", "loggedAt"}  ->  {"id", "amountMl", "loggedAt"}
-/// DELETE /water/{id}
+/// Rotas usadas (em /api/idosos/{idosoId}/agua):
+/// GET ?data=2026-12-01 -> registros do dia, do mais antigo ao mais novo.
+///                         Inclui os criados ao marcar o lembrete de água como
+///                         feito (têm "lembreteAguaId").
+/// POST   {"quantidadeMl": 50 a 2000, "dataHora" (UTC)} -> registro criado
+/// DELETE /{id}                                          -> 204
+///
+/// O [WaterLogModel.id] devolvido aqui é o id da API (não o do SQLite).
 class WaterService {
-  static const Duration _timeout = Duration(seconds: 5);
+  final ApiClient api;
 
-  final AuthService authService;
+  WaterService({required this.api});
 
-  WaterService({required this.authService});
-
-  Map<String, String> get _headers {
-    final token = authService.accessToken;
-
-    return {
-      'Content-Type': 'application/json',
-      if (token != null) 'Authorization': 'Bearer $token',
-    };
-  }
+  String get _base => '/idosos/${api.requireIdosoId}/agua';
 
   Future<List<WaterLogModel>> fetchDay(DateTime day) async {
-    final uri = Uri.parse(
-      '${EnvironmentEnum.apiBaseUrl.value}/water?date=${AppDateFormat.isoDate(day)}',
-    );
+    final list =
+        await api.get(_base, query: {'data': AppDateFormat.isoDate(day)})
+            as List<dynamic>;
 
-    final response = await http.get(uri, headers: _headers).timeout(_timeout);
-    _checkStatus(response);
-
-    final list = jsonDecode(utf8.decode(response.bodyBytes)) as List<dynamic>;
     return list
-        .map((json) => WaterLogModel.fromJson(json as Map<String, dynamic>))
+        .map((json) => _fromApi(json as Map<String, dynamic>))
         .toList();
   }
 
@@ -47,37 +33,29 @@ class WaterService {
     required int amountMl,
     required DateTime loggedAt,
   }) async {
-    final uri = Uri.parse('${EnvironmentEnum.apiBaseUrl.value}/water');
+    final json =
+        await api.post(
+              _base,
+              body: {
+                'quantidadeMl': amountMl,
+                'dataHora': loggedAt.toUtc().toIso8601String(),
+              },
+            )
+            as Map<String, dynamic>;
+    return _fromApi(json);
+  }
 
-    final response = await http
-        .post(
-          uri,
-          headers: _headers,
-          body: jsonEncode({
-            'amountMl': amountMl,
-            'loggedAt': loggedAt.toIso8601String(),
-          }),
-        )
-        .timeout(_timeout);
-    _checkStatus(response);
+  Future<void> delete(int remoteId) async {
+    await api.delete('$_base/$remoteId');
+  }
 
-    return WaterLogModel.fromJson(
-      jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>,
+  /// Formato do `AguaRegistroResponse`: {"id", "idosoId", "dataHora",
+  /// "quantidadeMl", "lembreteAguaId"}. A hora vem em UTC.
+  WaterLogModel _fromApi(Map<String, dynamic> json) {
+    return WaterLogModel(
+      id: (json['id'] as num).toInt(),
+      amountMl: (json['quantidadeMl'] as num).toInt(),
+      loggedAt: DateTime.parse(json['dataHora'] as String).toLocal(),
     );
-  }
-
-  Future<void> delete(int id) async {
-    final uri = Uri.parse('${EnvironmentEnum.apiBaseUrl.value}/water/$id');
-
-    final response = await http
-        .delete(uri, headers: _headers)
-        .timeout(_timeout);
-    _checkStatus(response);
-  }
-
-  void _checkStatus(http.Response response) {
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw HttpException('Erro ${response.statusCode} ao falar com o servidor.');
-    }
   }
 }

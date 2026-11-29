@@ -51,6 +51,33 @@ class RoutineLocalRepository {
     );
   }
 
+  /// Cria uma tarefa de remédio para cada horário de [times] no dia [day]
+  /// (só para os dados locais de teste: com a API, o remédio é cadastrado no
+  /// servidor e a rotina vem de lá).
+  Future<void> addMedicine({
+    required int userId,
+    required DateTime day,
+    required String name,
+    required String dosage,
+    required List<DateTime> times,
+  }) async {
+    final db = await appDatabase.database;
+
+    final batch = db.batch();
+    for (final time in times) {
+      final entity = RoutineItemLocalEntity(
+        userId: userId,
+        type: ActivityTypeEnum.medicine,
+        title: name,
+        subtitle: dosage,
+        scheduledAt: DateTime(day.year, day.month, day.day, time.hour, time.minute),
+        status: RoutineStatusEnum.pending,
+      );
+      batch.insert(_table, entity.toMap());
+    }
+    await batch.commit(noResult: true);
+  }
+
   /// Troca as tarefas do dia pelas que vieram da API (cache offline).
   Future<void> replaceDay({
     required int userId,

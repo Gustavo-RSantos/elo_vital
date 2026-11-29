@@ -1,118 +1,107 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:elo_vital/src/enums/appointment_status_enum.dart';
-import 'package:elo_vital/src/enums/environment_enum.dart';
-import 'package:elo_vital/src/models/appointment_model.dart';
-import 'package:elo_vital/src/services/auth_service.dart';
-import 'package:http/http.dart' as http;
+import 'package:elo_vital/src/models/appointment_remote_model.dart';
+import 'package:elo_vital/src/services/api_client.dart';
 
-/// Consultas pela API (Spring Boot). Só é usado com USE_LOCAL_DATA=false.
+/// Consultas pela API. Só é usado com USE_LOCAL_DATA=false.
 ///
-/// Contrato sugerido (ajustar com o backend; as respostas seguem o formato
-/// do AppointmentModel.fromJson):
-/// GET   /appointments
-/// POST  /appointments {"specialty", "doctorName", "scheduledAt", "location",
-///                      "preparation", "reminderMinutes", "originAppointmentId"}
-/// PATCH /appointments/{id}/status {"status", "postNotes"}
-/// POST  /appointments/{id}/reschedule {"scheduledAt"} -> nova consulta (o
-///       backend marca a original como "rescheduled")
+/// Rotas usadas (em /api/idosos/{idosoId}/consultas):
+/// GET                    -> todas as consultas, da mais antiga à mais nova
+/// POST                   {"especialidade", "medicoNome", "dataHora" (UTC),
+///                         "localAtendimento", "preparo", "lembretesMinutos",
+///                         "consultaOrigemId"}
+/// PATCH /{id}/status     {"status": "REALIZADA" | "CANCELADA" | "FALTEI",
+///                         "anotacaoPosConsulta"}  (só consulta AGENDADA)
+/// POST  /{id}/remarcar   {"dataHora"} -> devolve a NOVA consulta; a original
+///                        vira REMARCADA
+///
+/// Os ids que entram e saem daqui são os da API. O app guarda o id local de
+/// cada consulta no SQLite e liga os dois pela coluna `remote_id`.
 class AppointmentService {
-  static const Duration _timeout = Duration(seconds: 5);
+  final ApiClient api;
 
-  final AuthService authService;
+  AppointmentService({required this.api});
 
-  AppointmentService({required this.authService});
+  String get _base => '/idosos/${api.requireIdosoId}/consultas';
 
-  Map<String, String> get _headers {
-    final token = authService.accessToken;
+  Future<List<AppointmentRemoteModel>> fetchAll() async {
+    final list = await api.get(_base) as List<dynamic>;
 
-    return {
-      'Content-Type': 'application/json',
-      if (token != null) 'Authorization': 'Bearer $token',
-    };
-  }
-
-  Future<List<AppointmentModel>> fetchAll() async {
-    final uri = Uri.parse('${EnvironmentEnum.apiBaseUrl.value}/appointments');
-
-    final response = await http.get(uri, headers: _headers).timeout(_timeout);
-    _checkStatus(response);
-
-    final list = jsonDecode(utf8.decode(response.bodyBytes)) as List<dynamic>;
     return list
-        .map((json) => AppointmentModel.fromJson(json as Map<String, dynamic>))
+        .map(
+          (json) =>
+              AppointmentRemoteModel.fromApi(json as Map<String, dynamic>),
+        )
         .toList();
   }
 
-  Future<AppointmentModel> add({
+  Future<AppointmentRemoteModel> create({
     required String specialty,
     String? doctorName,
     required DateTime scheduledAt,
     String? location,
     String? preparation,
     required List<int> reminderMinutes,
-    int? originAppointmentId,
-  }) {
-    return _send('POST', '/appointments', {
-      'specialty': specialty,
-      'doctorName': doctorName,
-      'scheduledAt': scheduledAt.toIso8601String(),
-      'location': location,
-      'preparation': preparation,
-      'reminderMinutes': reminderMinutes,
-      'originAppointmentId': originAppointmentId,
-    });
+    int? originRemoteId,
+  }) async {
+    final json =
+        await api.post(
+              _base,
+              body: {
+                'especialidade': specialty,
+                'medicoNome': doctorName,
+                'dataHora': scheduledAt.toUtc().toIso8601String(),
+                'localAtendimento': location,
+                'preparo': preparation,
+                'lembretesMinutos': reminderMinutes,
+                'consultaOrigemId': originRemoteId,
+              },
+            )
+            as Map<String, dynamic>;
+    return AppointmentRemoteModel.fromApi(json);
   }
 
-  Future<void> updateStatus(
-    int id,
+  Future<AppointmentRemoteModel> updateStatus(
+    int remoteId,
     AppointmentStatusEnum status, {
     String? postNotes,
   }) async {
-    await _send('PATCH', '/appointments/$id/status', {
-      'status': status.name,
-      'postNotes': postNotes,
-    });
+    final json =
+        await api.patch(
+              '$_base/$remoteId/status',
+              body: {
+                'status': _apiStatus(status),
+                'anotacaoPosConsulta': postNotes,
+              },
+            )
+            as Map<String, dynamic>;
+    return AppointmentRemoteModel.fromApi(json);
   }
 
-  Future<AppointmentModel> reschedule(int id, DateTime newScheduledAt) {
-    return _send('POST', '/appointments/$id/reschedule', {
-      'scheduledAt': newScheduledAt.toIso8601String(),
-    });
-  }
-
-  Future<AppointmentModel> _send(
-    String method,
-    String path,
-    Map<String, Object?> body,
+  /// Devolve a nova consulta (a original vira "remarcada" no servidor).
+  Future<AppointmentRemoteModel> reschedule(
+    int remoteId,
+    DateTime newScheduledAt,
   ) async {
-    final uri = Uri.parse('${EnvironmentEnum.apiBaseUrl.value}$path');
-    final request = http.Request(method, uri)
-      ..headers.addAll(_headers)
-      ..body = jsonEncode(body);
-
-    final streamed = await request.send().timeout(_timeout);
-    final response = await http.Response.fromStream(streamed);
-    _checkStatus(response);
-
-    if (response.bodyBytes.isEmpty) {
-      // Respostas sem corpo (ex.: PATCH de status) não devolvem a consulta.
-      return AppointmentModel.fromJson(const {
-        'id': 0,
-        'specialty': '',
-        'scheduledAt': '1970-01-01T00:00:00',
-        'status': 'scheduled',
-      });
-    }
-    return AppointmentModel.fromJson(
-      jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>,
-    );
+    final json =
+        await api.post(
+              '$_base/$remoteId/remarcar',
+              body: {'dataHora': newScheduledAt.toUtc().toIso8601String()},
+            )
+            as Map<String, dynamic>;
+    return AppointmentRemoteModel.fromApi(json);
   }
 
-  void _checkStatus(http.Response response) {
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw HttpException('Erro ${response.statusCode} ao falar com o servidor.');
-    }
+  /// A API só aceita estes três por /status. "Agendada" e "remarcada" não
+  /// passam por aqui (remarcar tem rota própria).
+  String _apiStatus(AppointmentStatusEnum status) {
+    return switch (status) {
+      AppointmentStatusEnum.completed => 'REALIZADA',
+      AppointmentStatusEnum.canceled => 'CANCELADA',
+      AppointmentStatusEnum.missed => 'FALTEI',
+      AppointmentStatusEnum.scheduled ||
+      AppointmentStatusEnum.rescheduled => throw ArgumentError(
+        'Status ${status.name} não pode ser enviado por /status.',
+      ),
+    };
   }
 }

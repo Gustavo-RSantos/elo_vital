@@ -7,7 +7,8 @@ import 'package:elo_vital/src/utils/error_message_helper.dart';
 import 'package:flutter/foundation.dart';
 
 /// Controla as medições de pressão e glicemia. Com USE_LOCAL_DATA=true
-/// (padrão) usa o SQLite; com USE_LOCAL_DATA=false usa a API.
+/// (padrão) usa o SQLite; com USE_LOCAL_DATA=false usa a API e guarda as
+/// medições recentes no SQLite, que serve de cache quando não há conexão.
 class MeasurementController extends ChangeNotifier {
   static const int _recentLimit = 5;
 
@@ -36,15 +37,18 @@ class MeasurementController extends ChangeNotifier {
         );
       } else {
         try {
-          recentMeasurements = await measurementService.fetchRecent(
+          final remote = await measurementService.fetchRecent(
             limit: _recentLimit,
           );
+          recentMeasurements = await _cacheRecent(userId, remote);
         } catch (error) {
+          if (!ErrorMessageHelper.isConnectivityError(error)) rethrow;
           // Sem conexão com a API: mostra o que ficou salvo no celular.
           debugPrint('Sem API, usando o cache local: $error');
           recentMeasurements = await measurementLocalRepository.getRecent(
             userId: userId,
             limit: _recentLimit,
+            remoteOnly: true,
           );
         }
       }
@@ -70,11 +74,13 @@ class MeasurementController extends ChangeNotifier {
           measuredAt: measuredAt,
         );
       }
-      return measurementService.addBloodPressure(
-        systolic: systolic,
-        diastolic: diastolic,
-        measuredAt: measuredAt,
-      );
+      return measurementService
+          .addBloodPressure(
+            systolic: systolic,
+            diastolic: diastolic,
+            measuredAt: measuredAt,
+          )
+          .then((saved) => _cacheSaved(userId, saved));
     });
   }
 
@@ -94,12 +100,51 @@ class MeasurementController extends ChangeNotifier {
           measuredAt: measuredAt,
         );
       }
-      return measurementService.addGlucose(
-        value: value,
-        moment: moment,
-        measuredAt: measuredAt,
-      );
+      // A API não guarda o momento da glicemia: ele é aplicado aqui para a
+      // tela de resultado classificar o valor com a faixa certa.
+      return measurementService
+          .addGlucose(value: value, moment: moment, measuredAt: measuredAt)
+          .then((saved) => saved.copyWith(glucoseMoment: moment))
+          .then((saved) => _cacheSaved(userId, saved));
     });
+  }
+
+  /// Guarda no SQLite as medições recentes da API e as relê de lá: assim o
+  /// momento da glicemia, que a API não guarda, volta junto para as medições
+  /// que foram registradas neste aparelho. Se guardar falhar, a lista da API
+  /// é usada do mesmo jeito (o cache é só um reforço).
+  Future<List<MeasurementModel>> _cacheRecent(
+    int userId,
+    List<MeasurementModel> remote,
+  ) async {
+    try {
+      await measurementLocalRepository.cacheFromApi(
+        userId: userId,
+        remote: remote,
+      );
+      return await measurementLocalRepository.getRecent(
+        userId: userId,
+        limit: _recentLimit,
+        remoteOnly: true,
+      );
+    } catch (error) {
+      debugPrint('Não foi possível guardar as medições no celular: $error');
+      return remote;
+    }
+  }
+
+  /// Guarda no SQLite a medição que acabou de ser salva na API (para aparecer
+  /// também sem conexão) e devolve a mesma medição.
+  Future<MeasurementModel> _cacheSaved(
+    int userId,
+    MeasurementModel saved,
+  ) async {
+    try {
+      await measurementLocalRepository.cacheOne(userId: userId, remote: saved);
+    } catch (error) {
+      debugPrint('Não foi possível guardar a medição no celular: $error');
+    }
+    return saved;
   }
 
   void clearError() {

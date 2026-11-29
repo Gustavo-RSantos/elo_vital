@@ -28,7 +28,9 @@ class FormValidators {
   static String? newPassword(String? value) {
     final emptyError = FormValidators.requiredField(value, 'Crie uma senha.');
     if (emptyError != null) return emptyError;
-    if (value!.length < 6) return 'A senha precisa ter pelo menos 6 caracteres.';
+    // A API exige de 8 a 72 caracteres (limite do BCrypt).
+    if (value!.length < 8) return 'A senha precisa ter pelo menos 8 caracteres.';
+    if (value.length > 72) return 'A senha pode ter no máximo 72 caracteres.';
     return null;
   }
 

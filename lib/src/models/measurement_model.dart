@@ -10,6 +10,8 @@ class MeasurementModel {
   final int? systolic;
   final int? diastolic;
   final int? glucose;
+
+  /// Nulo nas medições que vieram da API (ela ainda não guarda o momento).
   final GlucoseMomentEnum? glucoseMoment;
   final DateTime measuredAt;
 
@@ -31,7 +33,7 @@ class MeasurementModel {
         diastolic: diastolic!,
       );
     }
-    return HealthClassifier.glucose(value: glucose!, moment: glucoseMoment!);
+    return HealthClassifier.glucose(value: glucose!, moment: glucoseMoment);
   }
 
   /// Ex.: "120 / 80 mmHg" ou "95 mg/dL".
@@ -42,22 +44,35 @@ class MeasurementModel {
     return '$glucose mg/dL';
   }
 
-  /// Contrato sugerido com a API: {"id", "type": "bloodPressure" | "glucose",
-  /// "systolic", "diastolic", "glucose", "glucoseMoment": "fasting" | ...,
-  /// "measuredAt": "2026-11-20T09:00:00"}. Ajustar com o backend.
+  MeasurementModel copyWith({GlucoseMomentEnum? glucoseMoment}) {
+    return MeasurementModel(
+      id: id,
+      type: type,
+      systolic: systolic,
+      diastolic: diastolic,
+      glucose: glucose,
+      glucoseMoment: glucoseMoment ?? this.glucoseMoment,
+      measuredAt: measuredAt,
+    );
+  }
+
+  /// Formato do `MedicaoResponse` da API: {"id", "idosoId", "tipo": "PRESSAO" |
+  /// "GLICEMIA", "dataHora": "2026-11-20T12:00:00Z", "data", "sistolica",
+  /// "diastolica", "glicemia"}. A hora vem em UTC e é convertida para a local.
   factory MeasurementModel.fromJson(Map<String, dynamic> json) {
-    final moment = json['glucoseMoment'] as String?;
+    final type = switch (json['tipo'] as String) {
+      'PRESSAO' => MeasurementTypeEnum.bloodPressure,
+      'GLICEMIA' => MeasurementTypeEnum.glucose,
+      final other => throw FormatException('Tipo de medição desconhecido: $other'),
+    };
 
     return MeasurementModel(
-      id: json['id'] as int,
-      type: MeasurementTypeEnum.values.byName(json['type'] as String),
-      systolic: json['systolic'] as int?,
-      diastolic: json['diastolic'] as int?,
-      glucose: json['glucose'] as int?,
-      glucoseMoment: moment == null
-          ? null
-          : GlucoseMomentEnum.values.byName(moment),
-      measuredAt: DateTime.parse(json['measuredAt'] as String),
+      id: (json['id'] as num).toInt(),
+      type: type,
+      systolic: (json['sistolica'] as num?)?.toInt(),
+      diastolic: (json['diastolica'] as num?)?.toInt(),
+      glucose: (json['glicemia'] as num?)?.toInt(),
+      measuredAt: DateTime.parse(json['dataHora'] as String).toLocal(),
     );
   }
 }
